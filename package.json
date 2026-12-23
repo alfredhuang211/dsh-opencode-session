@@ -13,7 +13,8 @@
     "README.md"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=20",
+    "dsh": ">=0.3.0-rc.3"
   },
   "scripts": {
     "test": "node tests/test.mjs",

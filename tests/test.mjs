@@ -35,9 +35,10 @@ function fakeCtx() {
       return () => cleanup?.()
     },
     cleanups: [],
-    on(name, listener) {
+    on(name, listener, options) {
       if (!listeners.has(name)) listeners.set(name, [])
-      listeners.get(name).push(listener)
+      if (options?.prepend) listeners.get(name).unshift(listener)
+      else listeners.get(name).push(listener)
       return () => {
         const list = listeners.get(name) ?? []
         const i = list.indexOf(listener)
@@ -185,6 +186,58 @@ try {
     check('opencode-go request without sessionId is untouched', () => {
       assert.equal(chunks[0].echoed.headers['x-opencode-session'], undefined)
     })
+  }
+
+  // A prepended review listener installed before the first stream must run
+  // inside the later-installed session scope. Exercise interleaving too.
+  {
+    const scopeCtx = fakeCtx()
+    plugin.apply(scopeCtx, { providers: ['opencode-go'], mode: 'uuid' })
+    const listener = scopeCtx.listeners.get('llm/stream')[0]
+    scopeCtx.on('tools/pre-execute', async (exec, next) => {
+      await Promise.resolve()
+      const collect = async (provider, sessionId) => {
+        const chunks = []
+        for await (const chunk of listener({ provider, sessionId }, () => adapterStream('review'))) chunks.push(chunk)
+        return chunks[0].echoed.headers['x-opencode-session']
+      }
+      const fallback = await collect('opencode-go', undefined)
+      const explicit = await collect('opencode-go', 'explicit')
+      const other = await collect('other-provider', undefined)
+      const body = await (await fetch(`${url}/tool-body`)).json()
+      return { fallback, explicit, other, toolHeader: body.headers['x-opencode-session'], next: await next() }
+    }, { prepend: true })
+    check('tool scope registration is deferred', () => {
+      assert.equal(scopeCtx.listeners.get('tools/pre-execute').length, 1)
+    })
+    listener({ provider: 'other' }, () => null)
+    listener({ provider: 'other' }, () => null)
+    check('tool scope installs once ahead of review listener', () => {
+      assert.equal(scopeCtx.listeners.get('tools/pre-execute').length, 2)
+    })
+    const execute = (id) => {
+      const list = scopeCtx.listeners.get('tools/pre-execute')
+      const exec = id == null ? {} : { agent: { session: { id } } }
+      const dispatch = (i) => i === list.length ? 'done' : list[i](exec, () => dispatch(i + 1))
+      return dispatch(0)
+    }
+    const [a, b, noSession, again] = await Promise.all([
+      execute('tool-a'), execute('tool-b'), execute(null), execute('tool-a'),
+    ])
+    check('fallback isolates concurrent sessions and preserves uuid mode', () => {
+      assert.match(a.fallback, /^[0-9a-f-]{36}$/)
+      assert.notEqual(a.fallback, b.fallback)
+      assert.equal(a.fallback, again.fallback)
+      assert.equal(noSession.fallback, undefined)
+    })
+    check('explicit session wins; other providers and tool fetch remain untouched', () => {
+      assert.notEqual(a.explicit, a.fallback)
+      assert.equal(a.explicit, b.explicit)
+      assert.equal(a.other, undefined)
+      assert.equal(a.toolHeader, undefined)
+      assert.equal(a.next, 'done')
+    })
+    for (const cleanup of scopeCtx.cleanups) cleanup()
   }
 
   // 8) plugin unload restores the fetch that was installed before its apply.

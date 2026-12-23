@@ -27,6 +27,10 @@ This plugin:
 
 ## Install
 
+The maintained fork declares DSH `>=0.3.0-rc.3`, the current installation
+target. This lower bound has no upper limit; future DSH releases have not
+necessarily been tested.
+
 From the npm registry (once published):
 
 ```sh
